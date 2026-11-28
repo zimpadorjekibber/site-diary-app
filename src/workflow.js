@@ -1,6 +1,6 @@
 import { getTodayString, getTxTypeLabel } from './storage.js';
 import { attendanceSummary, attendanceWorkers, validatePayment, transactionHistory, filterRecipient } from './workflow-model.js';
-import { installExperience, renderExperience } from './experience.js';
+import { installExperience, renderExperience, syncTimelineFilterState } from './experience.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money = n => `₹${Number(n || 0).toLocaleString('en-IN')}`;
@@ -115,6 +115,7 @@ export class Workflow {
     }
     if (this.recipientId && !recipients.some(p => p.id === this.recipientId)) this.recipientId = '';
     document.getElementById('timelineRecipientFilters').innerHTML = `<label>${this.t('किसका रिकॉर्ड देखें?','Whose records?')}<select id="timelineRecipientMode">${[['all',this.t('सभी रिकॉर्ड','All records')],['individual',this.t('कारीगर का रिकॉर्ड','Worker records')],['trade',this.t('ट्रेड / समूह का पूरा खर्च','Trade / group expenses')]].map(([value,label]) => `<option value="${value}" ${value === this.recipientMode ? 'selected' : ''}>${label}</option>`).join('')}</select></label><label>${this.recipientMode === 'trade' ? this.t('ट्रेड चुनें','Choose trade') : this.t('कारीगर चुनें','Choose individual')}<select id="timelineRecipientId" ${this.recipientMode === 'all' ? 'disabled' : ''}><option value="">${this.recipientMode === 'trade' ? this.t('सभी ट्रेड','All trades') : this.t('सभी कारीगर','All individuals')}</option>${recipients.map(p => `<option value="${esc(p.id)}" ${p.id === this.recipientId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>`;
+    syncTimelineFilterState(this);
     return filterRecipient(txs, this.recipientMode, this.recipientId, tx => tx.tradeId || this.store.getWorker(tx.workerId)?.tradeId);
   }
   openHistory(targetType, recipientId) {
@@ -260,32 +261,75 @@ export class Workflow {
   }
   openPayment(workerId = '') {
     this.draft = {targetType:'individual',workerId,tradeId:'',type:'cash',amount:'',date:getTodayString(),note:'',rationItem:'',quantity:''};
-    this.paymentStep = workerId ? 1 : 0;
+    this.pickingRecipient = false;
     this.renderPayment(); document.getElementById('modalFlowPayment').classList.add('open');
   }
+  // One screen: who, how much, save. The old three-step wizard asked for the
+  // same things across three taps and a review page.
   renderPayment() {
-    const d = this.draft, step = this.paymentStep;
-    document.getElementById('flowPaymentTitle').textContent = this.t('खर्च / भुगतान दर्ज करें','Record an expense / payment');
-    document.getElementById('paymentSteps').innerHTML = `<ol class="payment-steps">${[this.t('किसके लिए','Recipient'),this.t('रकम / सामान','Details'),this.t('जाँच और सेव','Review & save')].map((t,i)=>`<li class="${i===step?'active':i<step?'done':''}" ${i===step?'aria-current="step"':''}><span>${i<step?'✓':i+1}</span>${t}</li>`).join('')}</ol>`;
-    const box = document.getElementById('paymentBody');
-    if (step===0) {
-      box.innerHTML = `<h4>${this.t('यह खर्च किसके नाम लिखना है?','Who is this payment for?')}</h4><div class="payment-targets"><button class="${d.targetType==='individual'?'selected':''}" data-payment-target="individual">${icon('team')}<strong>${this.t('एक कारीगर','A worker')}</strong><small>${this.t('नकद, एडवांस या निजी खर्च','Cash, advance or personal expense')}</small></button><button class="${d.targetType==='group'?'selected':''}" data-payment-target="group"><span>▦</span><strong>${this.t('साइट / पूरा ट्रेड','Site / whole trade')}</strong><small>${this.t('राशन, सामान या साइट खर्च','Kitchen, material or site expense')}</small></button></div><label class="form-label" for="flowRecipient">${d.targetType==='individual'?this.t('कारीगर चुनें','Choose a worker'):this.t('ट्रेड चुनें','Choose a trade')}</label><select class="form-select" id="flowRecipient"><option value="">${this.t('चुनें…','Choose…')}</option>${(d.targetType==='individual'?this.store.getWorkers():this.store.getTrades()).map(w=>`<option value="${esc(w.id)}" ${(d.targetType==='individual'?d.workerId:d.tradeId)===w.id?'selected':''}>${esc(w.name)}</option>`).join('')}</select>${d.targetType==='individual'?`<label class="form-label payment-search-label" for="paymentWorkerSearch">${this.t('नाम से जल्दी ढूँढें','Find a worker by name')}</label><input id="paymentWorkerSearch" class="form-input" type="search" placeholder="${this.t('कारीगर का नाम','Worker name')}" />`:''}<div class="payment-help">${this.t('नाम नहीं है? पहले टीम में कारीगर जोड़ें।','Name missing? Add the worker to your team first.')} <button class="flow-link" data-flow="paymentAddWorker">${this.t('+ जोड़ें','+ Add')}</button></div><p class="flow-error" id="paymentError" role="alert"></p><div class="modal-actions"><button class="btn-primary" data-payment-next>${this.t('आगे बढ़ें','Continue')} →</button></div>`;
-    } else if (step===1) {
-      const recipient = d.targetType==='individual'?this.store.getWorker(d.workerId):this.store.getTrade(d.tradeId);
-      box.innerHTML = `<div class="payment-recipient"><span class="person-initial">${esc(recipient?.name?.slice(0,1))}</span><div><small>${this.t('इनके नाम दर्ज होगा','Recording against')}</small><strong>${esc(recipient?.name)}</strong></div><button class="flow-link" data-payment-back>${this.t('बदलें','Change')}</button></div><form id="flowAmountForm"><label class="form-label" for="flowAmount">${this.t('कुल रकम (₹)','Total amount (₹)')}</label><input class="form-input flow-amount" id="flowAmount" type="number" inputmode="decimal" min="0" step="0.01" required value="${esc(d.amount)}" placeholder="0" /><div class="amount-presets">${[100,500,1000,2000].map(n=>`<button type="button" data-payment-amount="${n}">${money(n)}</button>`).join('')}</div><div class="payment-fields"><div><label class="form-label" for="flowType">${this.t('खर्च का प्रकार','Expense type')}</label><select id="flowType" class="form-select">${[['cash',this.t('नकद / पेशगी','Cash / advance')],['ration',this.t('राशन','Kitchen / ration')],['cylinder',this.t('सिलेंडर','Cylinder')],['material',this.t('सामान','Material')],['diesel',this.t('डीजल','Diesel')],['recharge',this.t('रिचार्ज','Recharge')],['other',this.t('अन्य','Other')]].map(([v,l])=>`<option value="${v}" ${d.type===v?'selected':''}>${l}</option>`).join('')}</select></div><div><label class="form-label" for="flowDate">${this.t('तारीख','Date')}</label><input class="form-input" id="flowDate" type="date" required max="${getTodayString()}" value="${esc(d.date)}" /></div></div><div id="flowSupplyFields" class="payment-fields supply-fields" ${['ration','cylinder','material'].includes(d.type)?'':'hidden'}><p class="supply-hint">${this.t('सिर्फ सामान देना दर्ज करना है? रकम 0 भरें और सामान व मात्रा लिखें।','Recording supplies without a cost? Enter 0 and add the item and quantity.')}</p><div><label class="form-label" for="flowItem">${this.t('कौन सा सामान','Item name')}</label><input class="form-input" id="flowItem" value="${esc(d.rationItem)}" placeholder="${this.t('चावल, आटा, गैस…','Rice, flour, gas…')}" /></div><div><label class="form-label" for="flowQuantity">${this.t('कितनी मात्रा','Quantity')}</label><input class="form-input" id="flowQuantity" value="${esc(d.quantity)}" placeholder="${this.t('10 किलो / 1 सिलेंडर','10 kg / 1 cylinder')}" /></div></div><label class="form-label" for="flowNote">${this.t('नोट (वैकल्पिक)','Note (optional)')}</label><input class="form-input" id="flowNote" value="${esc(d.note)}" placeholder="${this.t('जैसे: चावल 10 किलो','e.g. Rice, 10 kg')}" /><p class="flow-error" id="paymentError" role="alert"></p><div class="modal-actions"><button type="button" class="btn-secondary" data-payment-back>${this.t('पीछे','Back')}</button><button type="submit" class="btn-primary">${this.t('जाँचें','Review')} →</button></div></form>`;
-    } else {
-      const worker = this.store.getWorker(d.workerId), recipient = d.targetType==='individual'?worker:this.store.getTrade(d.tradeId);
-      const ledger = worker && d.targetType==='individual' ? this.store.getWorkerLedger(worker.id) : null;
-      box.innerHTML = `<div class="payment-review"><span class="flow-eyebrow">${this.t('सेव करने से पहले जाँच लें','CHECK BEFORE SAVING')}</span><h2>${money(d.amount)}</h2><strong>${esc(recipient?.name)}</strong><dl><div><dt>${this.t('तारीख','Date')}</dt><dd>${esc(d.date)}</dd></div><div><dt>${this.t('प्रकार','Type')}</dt><dd>${esc(this.paymentTypeLabel)}</dd></div><div><dt>${this.t('विवरण','Note')}</dt><dd>${esc(d.note || '—')}</dd></div>${['ration','cylinder','material'].includes(d.type)?`<div><dt>${this.t('सामान / मात्रा','Item / quantity')}</dt><dd>${esc([d.rationItem,d.quantity].filter(Boolean).join(' · ') || '—')}</dd></div>`:''}${ledger?`<div><dt>${this.t('इसके बाद शुद्ध बकाया','Balance after this entry')}</dt><dd>${money(ledger.balanceDue-Number(d.amount))}</dd></div>`:''}</dl><p>${this.t('यह हिसाब की एंट्री है। इससे बैंक से पैसा नहीं भेजा जाएगा।','This records a ledger entry. It does not transfer money.')}</p></div><p class="flow-error" id="paymentError" role="alert"></p><div class="modal-actions"><button class="btn-secondary" data-payment-back>${this.t('सुधारें','Edit')}</button><button class="btn-primary" data-payment-save>${this.t('✓ एंट्री सेव करें','✓ Save entry')}</button></div>`;
-    }
-    const card = document.querySelector('#modalFlowPayment .modal-card');
-    card.scrollTop = 0;
-    if (document.getElementById('modalFlowPayment').classList.contains('open')) card.focus({preventScroll:true});
+    const d = this.draft, individual = d.targetType==='individual';
+    document.getElementById('flowPaymentTitle').textContent = this.t('पैसा / खर्च लिखें','Record a payment');
+    document.getElementById('paymentSteps').innerHTML = '';
+    const people = individual ? this.store.getWorkers() : this.store.getTrades();
+    const chosen = people.find(p => p.id === (individual ? d.workerId : d.tradeId));
+    const showPicker = !chosen || this.pickingRecipient;
+    const types = [['cash',this.t('नकद / पेशगी','Cash / advance')],['ration',this.t('राशन','Kitchen / ration')],['cylinder',this.t('सिलेंडर','Cylinder')],['material',this.t('सामान','Material')],['diesel',this.t('डीजल','Diesel')],['recharge',this.t('रिचार्ज','Recharge')],['other',this.t('अन्य','Other')]];
+    const supply = ['ration','cylinder','material'].includes(d.type);
+    const picker = `${individual && people.length > 6 ? `<input id="paymentWorkerSearch" class="form-input payment-people-search" type="search" placeholder="${this.t('नाम लिखकर ढूँढें…','Type a name to find…')}" aria-label="${this.t('कारीगर ढूँढें','Find a worker')}" />` : ''}<div class="payment-people" id="paymentPeople">${people.map(p => `<button type="button" data-payment-pick="${esc(p.id)}" data-name="${esc(p.name.toLocaleLowerCase())}" class="${chosen?.id===p.id?'selected':''}">${esc(p.name)}</button>`).join('') || `<p class="quiet-empty">${individual ? this.t('टीम में अभी कोई कारीगर नहीं।','No workers in the team yet.') : this.t('अभी कोई ट्रेड नहीं।','No trades yet.')}</p>`}</div>${individual ? `<div class="payment-help">${this.t('नाम नहीं है?','Name missing?')} <button type="button" class="flow-link" data-flow="paymentAddWorker">${this.t('+ नया कारीगर जोड़ें','+ Add a worker')}</button></div>` : ''}`;
+    const pill = chosen ? `<div class="payment-recipient"><span class="person-initial">${esc(chosen.name.slice(0,1))}</span><div><strong>${esc(chosen.name)}</strong>${individual ? '<small id="paymentBalance"></small>' : ''}</div><button type="button" class="flow-link" data-payment-change>${this.t('बदलें','Change')}</button></div>` : '';
+    document.getElementById('paymentBody').innerHTML = `<form id="flowPaymentForm" novalidate>
+      <div class="payment-switch" role="group" aria-label="${this.t('किसका खर्च','Payment for')}"><button type="button" data-payment-target="individual" aria-pressed="${individual}" class="${individual?'selected':''}">${this.t('एक कारीगर','A worker')}</button><button type="button" data-payment-target="group" aria-pressed="${!individual}" class="${individual?'':'selected'}">${this.t('साइट / पूरा ट्रेड','Site / whole trade')}</button></div>
+      <p class="form-label">${individual ? this.t('किसे दिया?','Paid to whom?') : this.t('किस ट्रेड का खर्च?','Which trade?')}</p>
+      ${showPicker ? picker : pill}
+      <label class="form-label" for="flowAmount">${this.t('रकम (₹)','Amount (₹)')}</label>
+      <input class="form-input flow-amount" id="flowAmount" type="number" inputmode="decimal" min="0" step="0.01" value="${esc(d.amount)}" placeholder="0" />
+      <div class="amount-presets">${[100,500,1000,2000].map(n=>`<button type="button" data-payment-amount="${n}">${money(n)}</button>`).join('')}</div>
+      <div class="payment-fields"><div><label class="form-label" for="flowType">${this.t('किस चीज़ का','What for')}</label><select id="flowType" class="form-select">${types.map(([v,l])=>`<option value="${v}" ${d.type===v?'selected':''}>${l}</option>`).join('')}</select></div><div><label class="form-label" for="flowDate">${this.t('तारीख','Date')}</label><input class="form-input" id="flowDate" type="date" max="${getTodayString()}" value="${esc(d.date)}" /></div></div>
+      <div id="flowSupplyFields" class="payment-fields supply-fields" ${supply?'':'hidden'}><p class="supply-hint">${this.t('सिर्फ सामान दिया? रकम 0 भरें और सामान व मात्रा लिखें।','Supplies only? Enter 0 and add the item and quantity.')}</p><div><label class="form-label" for="flowItem">${this.t('कौन सा सामान','Item name')}</label><input class="form-input" id="flowItem" value="${esc(d.rationItem)}" placeholder="${this.t('चावल, आटा, गैस…','Rice, flour, gas…')}" /></div><div><label class="form-label" for="flowQuantity">${this.t('कितनी मात्रा','Quantity')}</label><input class="form-input" id="flowQuantity" value="${esc(d.quantity)}" placeholder="${this.t('10 किलो / 1 सिलेंडर','10 kg / 1 cylinder')}" /></div></div>
+      <label class="form-label" for="flowNote">${this.t('नोट (ज़रूरी नहीं)','Note (optional)')}</label>
+      <input class="form-input" id="flowNote" value="${esc(d.note)}" placeholder="${this.t('जैसे: घर भेजने के लिए','e.g. sent home')}" />
+      <p class="flow-error" id="paymentError" role="alert"></p>
+      <div class="modal-actions"><button type="submit" class="btn-primary payment-save">${this.t('✓ सेव करें','✓ Save')}</button></div>
+    </form>`;
+    this.updatePaymentBalance();
+    document.querySelector('#modalFlowPayment .modal-card').scrollTop = 0;
+  }
+  // What the worker is owed now, and after this entry as the amount is typed.
+  updatePaymentBalance() {
+    const line = document.getElementById('paymentBalance'), d = this.draft;
+    if (!line || d.targetType!=='individual' || !d.workerId) return;
+    const due = this.store.getWorkerLedger(d.workerId).balanceDue, amount = Number(document.getElementById('flowAmount')?.value || 0);
+    // A negative balance means more was paid than earned: say "advance", not "₹-500".
+    const say = n => n >= 0 ? this.t(`बाकी ${money(n)}`,`due ${money(n)}`) : this.t(`${money(-n)} एडवांस`,`${money(-n)} advance`);
+    line.textContent = amount ? this.t(`अभी ${say(due)} → इसके बाद ${say(due - amount)}`,`Now ${say(due)} → after this ${say(due - amount)}`) : this.t(`अभी ${say(due)}`,`Now ${say(due)}`);
   }
   captureAmount() {
-    for (const [key,id] of [['amount','flowAmount'],['date','flowDate'],['note','flowNote'],['type','flowType'],['rationItem','flowItem'],['quantity','flowQuantity']]) this.draft[key] = document.getElementById(id).value.trim();
-    this.paymentTypeLabel = document.getElementById('flowType').selectedOptions[0].textContent;
+    for (const [key,id] of [['amount','flowAmount'],['date','flowDate'],['note','flowNote'],['type','flowType'],['rationItem','flowItem'],['quantity','flowQuantity']]) {
+      const el = document.getElementById(id); if (el) this.draft[key] = el.value.trim();
+    }
     if (!['ration','cylinder','material'].includes(this.draft.type)) { this.draft.rationItem=''; this.draft.quantity=''; }
+  }
+  savePayment(btn) {
+    if(this.saving) return;
+    const d=this.draft;
+    this.saving=true; btn.disabled=true;
+    try {
+      const savedTx=this.store.addTransaction({...d,amount:Number(d.amount),tradeId:d.targetType==='individual'?this.store.getWorker(d.workerId).tradeId:d.tradeId,workerId:d.targetType==='individual'?d.workerId:null});
+      if(this.store.hasUnsavedChanges()) {
+        // Remove only this failed, unpersisted insert; keep the form for retry.
+        const transactions=this.store.getTransactions();
+        const index=transactions.findIndex(t=>t.id===savedTx.id);
+        if(index>=0) transactions.splice(index,1);
+        this.paymentError(this.t('सेव नहीं हुआ। जगह खाली करें और फिर सेव दबाएं।','Could not save. Free storage and try Save again.')); return;
+      }
+      this.app.closeModals(); this.app.commit(); this.app.timelineDateMode=d.date===getTodayString()?'today':'custom'; this.app.timelineCustomDate=d.date;
+      document.getElementById('timelineDatePreset').value=this.app.timelineDateMode;
+      const picker=document.getElementById('timelineDatePicker'); picker.value=d.date; picker.style.display=this.app.timelineDateMode==='custom'?'':'none';
+      this.recipientMode='all'; this.recipientId='';
+      this.app.activeFilterType='all'; this.app.timelineSearchQuery=''; document.getElementById('timelineSearchInput').value='';
+      document.querySelectorAll('[data-filter-type]').forEach(b=>b.classList.toggle('active',b.dataset.filterType==='all'));
+      this.app.renderTimeline(); this.app.goToTab('tab-timeline'); this.app.showToast(this.t('✓ एंट्री सेव हुई — लेन-देन में दिख रही है','✓ Entry saved — shown in transactions'));
+    } finally { this.saving=false; btn.disabled=false; }
   }
   paymentError(message) { document.getElementById('paymentError').textContent = message; }
   bind() {
@@ -299,9 +343,10 @@ export class Workflow {
       if (e.target.id==='rosterSearch') { this.query=e.target.value; this.renderAttendance(); }
       if (e.target.id==='accountSearch') { this.accountQuery=e.target.value; this.renderAccounts(); }
       if (e.target.id==='paymentWorkerSearch') {
-        const select=document.getElementById('flowRecipient'), query=e.target.value.toLocaleLowerCase();
-        select.innerHTML=`<option value="">${this.t('चुनें…','Choose…')}</option>`+this.store.getWorkers().filter(w=>w.name.toLocaleLowerCase().includes(query)).map(w=>`<option value="${esc(w.id)}" ${this.draft.workerId===w.id?'selected':''}>${esc(w.name)}</option>`).join('');
+        const query=e.target.value.trim().toLocaleLowerCase();
+        document.querySelectorAll('#paymentPeople [data-payment-pick]').forEach(b=>{ b.hidden=!b.dataset.name.includes(query); });
       }
+      if (e.target.id==='flowAmount') this.updatePaymentBalance();
     });
     document.addEventListener('change',e=>{
       if (e.target.id === 'timelineRecipientMode' || e.target.id === 'timelineRecipientId') {
@@ -313,14 +358,19 @@ export class Workflow {
         this.history[e.target.dataset.historyField] = e.target.value;
         this.renderHistoryResults();
       }
-      if(e.target.id==='flowRecipient') this.draft[this.draft.targetType==='individual'?'workerId':'tradeId']=e.target.value;
       if(e.target.id==='flowType') document.getElementById('flowSupplyFields').hidden = !['ration','cylinder','material'].includes(e.target.value);
     });
     document.addEventListener('submit',e=>{
-      if(e.target.id!=='flowAmountForm') return;
+      if(e.target.id!=='flowPaymentForm') return;
       e.preventDefault(); this.captureAmount();
-      if(validatePayment(this.draft,this.store.getWorkers(),this.store.getTrades(),getTodayString())) return this.paymentError(this.t('सही नाम, रकम और तारीख भरें।','Check recipient, amount and date.'));
-      this.paymentStep=2; this.renderPayment();
+      // The name sits at the top of the form, so ask for it before the amount.
+      const d=this.draft, named=d.targetType==='individual'?d.workerId:d.tradeId;
+      const problem=named ? validatePayment(d,this.store.getWorkers(),this.store.getTrades(),getTodayString()) : (d.targetType==='individual'?'worker':'trade');
+      if(problem) {
+        const messages={worker:this.t('ऊपर से कारीगर का नाम चुनें।','Choose a worker above.'),trade:this.t('ऊपर से ट्रेड चुनें।','Choose a trade above.'),amount:this.t('रकम भरें।','Enter the amount.'),date:this.t('सही तारीख भरें (आज या पहले की)।','Enter a valid date (today or earlier).')};
+        return this.paymentError(messages[problem]);
+      }
+      this.savePayment(e.target.querySelector('.payment-save'));
     });
     document.addEventListener('click', e => {
       const btn=e.target.closest('button'); if(!btn) return;
@@ -362,36 +412,10 @@ export class Workflow {
         this.store.setWorkerHaziri(date,data.flowAttendance,Number(data.value),Number(data.value)>0?r?.otHours||0:0,r?.reason||'');
         this.app.commit('haziri');
       }
-      if(data.paymentTarget) { this.draft.targetType=data.paymentTarget; this.draft.type=data.paymentTarget==='group'?'ration':'cash'; this.renderPayment(); }
-      if(data.paymentNext!==undefined) {
-        this.draft[this.draft.targetType==='individual'?'workerId':'tradeId']=document.getElementById('flowRecipient').value;
-        if(!document.getElementById('flowRecipient').value) return this.paymentError(this.t('पहले नाम चुनें।','Choose a recipient first.'));
-        this.paymentStep=1; this.renderPayment();
-      }
-      if(data.paymentBack!==undefined) { if(this.paymentStep===1) this.captureAmount(); this.paymentStep--; this.renderPayment(); }
-      if(data.paymentAmount) document.getElementById('flowAmount').value=data.paymentAmount;
-      if(data.paymentSave!==undefined && !this.saving) {
-        const d=this.draft;
-        if(validatePayment(d,this.store.getWorkers(),this.store.getTrades(),getTodayString())) return this.paymentError(this.t('जानकारी बदल गई है। पीछे जाकर फिर जाँचें।','Details have changed. Go back and review.'));
-        this.saving=true; btn.disabled=true;
-        try {
-          const savedTx=this.store.addTransaction({...d,amount:Number(d.amount),tradeId:d.targetType==='individual'?this.store.getWorker(d.workerId).tradeId:d.tradeId,workerId:d.targetType==='individual'?d.workerId:null});
-          if(this.store.hasUnsavedChanges()) {
-            // Remove only this failed, unpersisted insert; keep the form for retry.
-            const transactions=this.store.getTransactions();
-            const index=transactions.findIndex(t=>t.id===savedTx.id);
-            if(index>=0) transactions.splice(index,1);
-            this.paymentError(this.t('सेव नहीं हुआ। जगह खाली करें और फिर सेव दबाएं।','Could not save. Free storage and try Save again.')); return;
-          }
-          this.app.closeModals(); this.app.commit(); this.app.timelineDateMode=d.date===getTodayString()?'today':'custom'; this.app.timelineCustomDate=d.date;
-          document.getElementById('timelineDatePreset').value=this.app.timelineDateMode;
-          const picker=document.getElementById('timelineDatePicker'); picker.value=d.date; picker.style.display=this.app.timelineDateMode==='custom'?'':'none';
-          this.recipientMode='all'; this.recipientId='';
-          this.app.activeFilterType='all'; this.app.timelineSearchQuery=''; document.getElementById('timelineSearchInput').value='';
-          document.querySelectorAll('[data-filter-type]').forEach(b=>b.classList.toggle('active',b.dataset.filterType==='all'));
-          this.app.renderTimeline(); this.app.goToTab('tab-timeline'); this.app.showToast(this.t('✓ एंट्री सेव हुई — लेन-देन में दिख रही है','✓ Entry saved — shown in transactions'));
-        } finally { this.saving=false; btn.disabled=false; }
-      }
+      if(data.paymentTarget && data.paymentTarget!==this.draft.targetType) { this.captureAmount(); this.draft.targetType=data.paymentTarget; this.draft.type=data.paymentTarget==='group'?'ration':'cash'; this.pickingRecipient=false; this.renderPayment(); }
+      if(data.paymentPick) { this.captureAmount(); this.draft[this.draft.targetType==='individual'?'workerId':'tradeId']=data.paymentPick; this.pickingRecipient=false; this.renderPayment(); document.getElementById('flowAmount')?.focus({preventScroll:true}); }
+      if(data.paymentChange!==undefined) { this.captureAmount(); this.pickingRecipient=true; this.renderPayment(); }
+      if(data.paymentAmount) { document.getElementById('flowAmount').value=data.paymentAmount; this.updatePaymentBalance(); }
       const action=data.flow;
       const routes={home:'tab-home',attendance:'tab-haziri',monthly:'tab-monthly',transactions:'tab-timeline',accounts:'tab-groups',diary:'tab-diary'};
       if(routes[action]) this.app.goToTab(routes[action]);
